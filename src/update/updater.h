@@ -32,7 +32,10 @@ struct Policy {
   std::vector<std::string> runtime_paths;
   Version running_version;
   uint64_t running_sequence=0;
+  // Optional independently provisioned FIPS 204 ML-DSA-65 public key.
+  std::vector<unsigned char> mldsa65_public_key;
 };
+inline constexpr size_t MaxManifestSignatureBytes=4096;
 struct Offer {
   Manifest manifest;
   std::string manifest_bytes,signature;
