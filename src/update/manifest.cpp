@@ -31,7 +31,7 @@ bool PublicKey(const std::vector<unsigned char>& bytes) {
       bytes[sizeof b]==1&&bytes[sizeof b+1]==0&&bytes[sizeof b+2]==1&&
       (bytes[sizeof b+3]&0x80)!=0&&bytes.back()%2==1;
 }
-bool Verify(const Policy& policy,const std::string& bytes,const std::string& signature) {
+bool VerifyRsa(const Policy& policy,const std::string& bytes,const std::string& signature) {
   if(!PublicKey(policy.rsa_public_blob)||signature.size()!=policy.rsa_public_blob.size()-sizeof(BCRYPT_RSAKEY_BLOB)-3)return false;
   BCRYPT_ALG_HANDLE provider=nullptr;BCRYPT_KEY_HANDLE key=nullptr;
   if(BCryptOpenAlgorithmProvider(&provider,BCRYPT_RSA_ALGORITHM,nullptr,0)<0)return false;
@@ -44,6 +44,32 @@ bool Verify(const Policy& policy,const std::string& bytes,const std::string& sig
   if(ok)ok=BCryptVerifySignature(key,&padding,hash,32,reinterpret_cast<PUCHAR>(const_cast<char*>(signature.data())),
       static_cast<ULONG>(signature.size()),BCRYPT_PAD_PSS)>=0;
   if(key)BCryptDestroyKey(key);BCryptCloseAlgorithmProvider(provider,0);return ok;
+}
+bool Verify(const Policy& policy,const std::string& bytes,const std::string& signature) {
+  if(!PublicKey(policy.rsa_public_blob))return false;
+  const size_t rsa_size=policy.rsa_public_blob.size()-sizeof(BCRYPT_RSAKEY_BLOB)-3;
+  if(policy.mldsa65_public_key.empty())return VerifyRsa(policy,bytes,signature);
+  if(policy.mldsa65_public_key.size()!=1952||signature.size()!=rsa_size+3309||
+      !VerifyRsa(policy,bytes,signature.substr(0,rsa_size)))return false;
+#if defined(BCRYPT_PAD_PQDSA) && defined(BCRYPT_PQDSA_PUBLIC_BLOB) && defined(BCRYPT_MLDSA_PUBLIC_MAGIC)
+  // FIPS 204 pure ML-DSA-65; CNG blob contains UTF-16 parameter set and raw public key.
+  const wchar_t parameter[]=L"65";
+  const ULONG header[]={BCRYPT_MLDSA_PUBLIC_MAGIC,sizeof(parameter),1952};
+  std::vector<unsigned char> blob(sizeof(header)+sizeof(parameter)+1952);
+  memcpy(blob.data(),header,sizeof(header));
+  memcpy(blob.data()+sizeof(header),parameter,sizeof(parameter));
+  memcpy(blob.data()+sizeof(header)+sizeof(parameter),policy.mldsa65_public_key.data(),1952);
+  BCRYPT_ALG_HANDLE provider=nullptr;BCRYPT_KEY_HANDLE key=nullptr;
+  if(BCryptOpenAlgorithmProvider(&provider,L"ML-DSA",nullptr,0)<0)return false;
+  bool ok=BCryptImportKeyPair(provider,nullptr,BCRYPT_PQDSA_PUBLIC_BLOB,&key,blob.data(),static_cast<ULONG>(blob.size()),0)>=0;
+  BCRYPT_PQDSA_PADDING_INFO padding={};
+  if(ok)ok=BCryptVerifySignature(key,&padding,reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),
+      static_cast<ULONG>(bytes.size()),reinterpret_cast<PUCHAR>(const_cast<char*>(signature.data()+rsa_size)),3309,BCRYPT_PAD_PQDSA)>=0;
+  if(key)BCryptDestroyKey(key);BCryptCloseAlgorithmProvider(provider,0);return ok;
+#else
+  // Older SDKs cannot authenticate a provisioned PQ channel. Never downgrade.
+  return false;
+#endif
 }
 }
 bool RuntimePathValid(const std::string& name) {
@@ -79,7 +105,7 @@ bool HttpsUrlValid(const std::string& url) {
   return true;
 }
 bool Configured(const Policy& p) {
-  if(!PublicKey(p.rsa_public_blob)||!HttpsUrlValid(p.manifest_url)||
+  if((!p.mldsa65_public_key.empty()&&p.mldsa65_public_key.size()!=1952)||!PublicKey(p.rsa_public_blob)||!HttpsUrlValid(p.manifest_url)||
       (p.channel!="stable"&&p.channel!="development"&&p.channel!="beta")||p.runtime_paths.empty()||p.runtime_paths.size()>4096)return false;
   std::set<std::string> paths;for(const auto& name:p.runtime_paths)if(!RuntimePathValid(name)||!paths.insert(Lower(name)).second)return false;
   return paths.count("turanbrowser.exe")&&paths.count("turanbrowser.dll")&&paths.count("libcef.dll");
@@ -138,7 +164,7 @@ bool Receipt(const std::filesystem::path& app,const Policy& policy,Manifest& pri
   present=false;auto meta=app/L".turan-update-receipt.manifest",sig=app/L".turan-update-receipt.sig";
   if(Missing(meta)&&Missing(sig))return true;
   std::string bytes,signature;
-  if(!Read(meta,1024*1024,bytes)||!Read(sig,1024,signature)||!Authenticate(policy,bytes,signature,prior,error,true)) {
+  if(!Read(meta,1024*1024,bytes)||!Read(sig,MaxManifestSignatureBytes,signature)||!Authenticate(policy,bytes,signature,prior,error,true)) {
     error="The existing signed update receipt is invalid; files have been preserved.";return false;
   }
   present=true;return true;
