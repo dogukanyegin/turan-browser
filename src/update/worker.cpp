@@ -37,7 +37,7 @@ bool StartWorker(const std::filesystem::path& app,const std::filesystem::path& s
   }
   std::string id,metadata,signature;Manifest manifest;
   if(!detail::Read(staging/L"owner.txt",128,id)||id!=detail::RootId(root)+"\n"||
-     !detail::Read(staging/L"manifest.txt",1024*1024,metadata)||!detail::Read(staging/L"manifest.sig",1024,signature)||
+     !detail::Read(staging/L"manifest.txt",1024*1024,metadata)||!detail::Read(staging/L"manifest.sig",MaxManifestSignatureBytes,signature)||
      !Authenticate(policy,metadata,signature,manifest,error)) {
     if(error.empty())error="The prepared update cannot be authenticated.";return false;
   }
