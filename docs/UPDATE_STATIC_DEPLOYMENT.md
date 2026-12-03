@@ -35,3 +35,5 @@ The tool checks the signed metadata and copied files **locally**, not whether
 public URLs are reachable. Perform an authenticated real endpoint/rollback test
 on Windows before advertising any online update feature. Never use disposable
 fixture RSA keys in production.
+
+For a hybrid-provisioned channel, pass the same independently provisioned `--mldsa-public-key` to both `assemble` and `verify`. Neither tool will accept an RSA-only signature for that policy, or silently infer a different policy from the signature file. Use separate channel URLs and installation trust roots during migration.

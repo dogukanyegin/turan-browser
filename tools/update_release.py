@@ -53,6 +53,19 @@ def public_blob(openssl, public_key):
     return struct.pack('<6I',0x31415352,bits,len(e),len(n),0,0)+e+n
 
 
+def mldsa65_public(openssl, public_key):
+    der=subprocess.check_output([str(openssl),'pkey','-pubin','-in',str(public_key),'-outform','DER'],stderr=subprocess.PIPE)
+    tag,seq,end=der_item(der)
+    if tag!=48 or end!=len(der):
+        raise ValueError('Expected ML-DSA-65 SubjectPublicKeyInfo')
+    tag,alg,offset=der_item(seq)
+    tag2,bits,end=der_item(seq,offset)
+    # NIST id-ml-dsa-65; parameters must be absent and the BIT STRING byte-aligned.
+    if tag!=48 or alg!=bytes.fromhex('0609608648016503040312') or tag2!=3 or end!=len(seq) or len(bits)!=1953 or bits[0]!=0:
+        raise ValueError('Expected FIPS 204 ML-DSA-65 public key')
+    return bits[1:]
+
+
 def https_url(url):
     parsed=urlsplit(url)
     return (parsed.scheme=='https' and parsed.netloc==parsed.hostname and '.' in (parsed.hostname or '') and
@@ -67,13 +80,18 @@ def provision(args):
     if args.sequence<1:
         raise ValueError('A nonzero monotonic installed release sequence is required')
     blob=public_blob(args.openssl,args.public_key)
-    text=('// Publisher public key only. Generated outside the source tree.\n'
+    pq_path=getattr(args,'mldsa_public_key',None)
+    pq=mldsa65_public(args.openssl,pq_path) if pq_path else None
+    text=('// Publisher public keys only. Generated outside the source tree.\n'
           'namespace turan::update::configured {\n'
           f'constexpr char public_key_hex[]={json.dumps(blob.hex())};\n'
           f'constexpr char manifest_url[]={json.dumps(args.manifest_url)};\n'
           f'constexpr char channel[]={json.dumps(args.channel)};\n'
           f'constexpr unsigned long long sequence={args.sequence}ULL;\n'
+          + (f'constexpr char mldsa65_public_key_hex[]={json.dumps(pq.hex())};\n' if pq else '')
+          + 
           '}\n')
+    if pq:text='#define TURAN_UPDATE_MLDSA65 1\n'+text
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(text,encoding='ascii')
     print(json.dumps({'publisher_public_key_sha256':hashlib.sha256(blob).hexdigest(),
@@ -172,6 +190,24 @@ def publish(args):
                         '-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:32',
                         '-signature',str(temporary_signature),str(temporary_manifest)],
                        stdout=subprocess.DEVNULL,check=True)
+        pq_private=getattr(args,'mldsa_private_key',None)
+        pq_expected=getattr(args,'expected_mldsa_public_key',None)
+        if bool(pq_private)!=bool(pq_expected):
+            raise ValueError('Both ML-DSA private and provisioned public keys are required')
+        if pq_private:
+            pq_private=pq_private.resolve(strict=True)
+            if pq_private.is_relative_to(root):
+                raise ValueError('ML-DSA private key must not reside in runtime payload tree')
+            pq_public=staging/'mldsa-public.pem'
+            pq_public.write_bytes(subprocess.check_output([str(args.openssl),'pkey','-in',str(pq_private),'-pubout'],stderr=subprocess.PIPE))
+            if mldsa65_public(args.openssl,pq_public)!=mldsa65_public(args.openssl,pq_expected):
+                raise ValueError('ML-DSA signer and provisioned public key are different')
+            pq_sig=staging/'mldsa.sig'
+            subprocess.run([str(args.openssl),'pkeyutl','-sign','-rawin','-inkey',str(pq_private),'-in',str(temporary_manifest),'-out',str(pq_sig)],check=True)
+            subprocess.run([str(args.openssl),'pkeyutl','-verify','-rawin','-pubin','-inkey',str(pq_public),'-in',str(temporary_manifest),'-sigfile',str(pq_sig)],stdout=subprocess.DEVNULL,check=True)
+            if pq_sig.stat().st_size!=3309:
+                raise ValueError('Invalid ML-DSA-65 signature length')
+            temporary_signature.write_bytes(temporary_signature.read_bytes()+pq_sig.read_bytes())
         # Two filenames cannot be moved as a single atomic transaction. If the
         # second promotion fails, remove the first. Only serve completed pairs.
         try:
@@ -192,6 +228,7 @@ def main():
     commands=parser.add_subparsers(dest='command',required=True)
     provision_cmd=commands.add_parser('provision')
     provision_cmd.add_argument('--public-key',type=Path,required=True)
+    provision_cmd.add_argument('--mldsa-public-key',type=Path,help='Enable mandatory dual RSA-PSS and ML-DSA-65 verification in the generated trust header')
     provision_cmd.add_argument('--manifest-url',required=True)
     provision_cmd.add_argument('--output',type=Path,required=True)
     publish_cmd=commands.add_parser('publish')
@@ -199,6 +236,8 @@ def main():
     publish_cmd.add_argument('--inventory',type=Path,required=True)
     publish_cmd.add_argument('--private-key',type=Path,required=True)
     publish_cmd.add_argument('--expected-public-key',type=Path,help='Public PEM key used for production provisioning; mandatory for stable')
+    publish_cmd.add_argument('--mldsa-private-key',type=Path)
+    publish_cmd.add_argument('--expected-mldsa-public-key',type=Path)
     publish_cmd.add_argument('--base-url',required=True)
     publish_cmd.add_argument('--version',required=True)
     publish_cmd.add_argument('--kind',choices=('portable','installer'),required=True)

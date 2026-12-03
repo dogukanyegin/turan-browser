@@ -57,4 +57,29 @@ class StaticPublisherTest(unittest.TestCase):
         (self.destination/'payload'/'extra.dll').write_bytes(b'extra')
         with self.assertRaisesRegex(ValueError,'Extra/missing'):verify(self.destination,self.public,self.openssl)
 
+    def test_hybrid_staging_requires_both_signatures(self):
+        pq=self.base/'pq-private.pem';pub=self.base/'pq-public.pem'
+        result=subprocess.run([str(self.openssl),'genpkey','-algorithm','ML-DSA-65','-out',str(pq)],capture_output=True)
+        if result.returncode:
+            self.skipTest('ML-DSA-65 unavailable; hybrid staging NOT TESTED')
+        subprocess.run([str(self.openssl),'pkey','-in',str(pq),'-pubout','-out',str(pub)],check=True,capture_output=True)
+        manifest=self.base/'hybrid.manifest'
+        publish(SimpleNamespace(runtime=self.runtime,inventory=self.inventory,private_key=self.secret,
+              expected_public_key=self.public,mldsa_private_key=pq,expected_mldsa_public_key=pub,
+              base_url='https://updates.example.invalid/files/',version='1.0.1.0',
+              kind='portable',days=7,output=manifest,openssl=self.openssl,channel='stable',sequence=10))
+        with self.assertRaisesRegex(ValueError,'Signature length'):
+            assemble(self.runtime,manifest,self.public,self.openssl,self.destination)
+        self.assertFalse(self.destination.exists())
+        assemble(self.runtime,manifest,self.public,self.openssl,self.destination,pub)
+        self.assertTrue(verify(self.destination,self.public,self.openssl,pub)['verified'])
+        sig=self.destination/'manifest.txt.sig'
+        raw=sig.read_bytes()
+        sig.write_bytes(raw[:384])
+        with self.assertRaisesRegex(ValueError,'Signature length'):
+            verify(self.destination,self.public,self.openssl,pub)
+        sig.write_bytes(raw[:-1]+bytes([raw[-1]^1]))
+        with self.assertRaisesRegex(ValueError,'ML-DSA-65 signature verification failed'):
+            verify(self.destination,self.public,self.openssl,pub)
+
 if __name__=='__main__':unittest.main()

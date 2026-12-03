@@ -102,5 +102,36 @@ class PublisherTests(unittest.TestCase):
                          hashlib.sha256(bytes.fromhex(content.split('public_key_hex[]=')[1].split('"')[1])).hexdigest())
 
 
+    def test_hybrid_publisher_signatures_and_provisioning(self):
+        pq=self.root/'pq-private.pem'
+        pub=self.root/'pq-public.pem'
+        result=subprocess.run([str(self.openssl),'genpkey','-algorithm','ML-DSA-65','-out',str(pq)],capture_output=True)
+        if result.returncode!=0:
+            self.skipTest('OpenSSL ML-DSA-65 unavailable; hybrid signing NOT TESTED')
+        subprocess.run([str(self.openssl),'pkey','-in',str(pq),'-pubout','-out',str(pub)],check=True)
+        header=self.root/'hybrid.h'
+        provision(SimpleNamespace(manifest_url='https://updates.example.invalid/channel/update.manifest',
+            sequence=6,openssl=self.openssl,public_key=self.pub,mldsa_public_key=pub,output=header,channel='development'))
+        self.assertIn('TURAN_UPDATE_MLDSA65 1',header.read_text(encoding='ascii'))
+        args=self.args()
+        args.mldsa_private_key=pq
+        with self.assertRaisesRegex(ValueError,'Both ML-DSA'):
+            publish(args)
+        self.assertFalse(self.out.exists())
+        args.expected_mldsa_public_key=pub
+        publish(args)
+        raw=Path(str(self.out)+'.sig').read_bytes()
+        self.assertEqual(len(raw),384+3309)
+        rsa_sig=self.root/'rsa.sig';rsa_sig.write_bytes(raw[:384])
+        pq_sig=self.root/'pq.sig';pq_sig.write_bytes(raw[384:])
+        subprocess.run([str(self.openssl),'dgst','-sha256','-verify',str(self.pub),
+            '-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:32',
+            '-signature',str(rsa_sig),str(self.out)],check=True)
+        cmd=[str(self.openssl),'pkeyutl','-verify','-rawin','-pubin','-inkey',str(pub),
+             '-in',str(self.out),'-sigfile',str(pq_sig)]
+        subprocess.run(cmd,check=True)
+        pq_sig.write_bytes(raw[384:-1]+bytes([raw[-1]^1]))
+        self.assertNotEqual(subprocess.run(cmd,capture_output=True).returncode,0)
+
 if __name__=='__main__':
     unittest.main()

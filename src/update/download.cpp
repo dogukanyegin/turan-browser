@@ -15,6 +15,10 @@ bool Request(const std::string& url,uint64_t limit,const Sink& sink,std::string&
   Internet session;session.h=WinHttpOpen(L"Turan-Authenticated-Updater/1",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
   if(!session.h){error="Could not initialize the HTTPS updater.";return false;}
   DWORD tls=WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+#ifdef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3
+  // Windows 11 Schannel can negotiate TLS 1.3; group selection remains OS policy.
+  tls|=WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+#endif
   if(!WinHttpSetOption(session.h,WINHTTP_OPTION_SECURE_PROTOCOLS,&tls,sizeof tls)||!WinHttpSetTimeouts(session.h,15000,15000,15000,15000)) {
     error="Could not configure the secure update connection.";return false;
   }

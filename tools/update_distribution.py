@@ -16,7 +16,7 @@ import tempfile
 import time
 
 from safe_paths import validate_inventory
-from update_release import https_url, safe_name, public_blob
+from update_release import https_url, safe_name, public_blob, mldsa65_public
 
 
 def _digest(path):
@@ -36,19 +36,35 @@ def _plain_file(path,root):
             raise ValueError('Reparse point in publication')
 
 
-def _read_signed(manifest,public_key,openssl):
+def _read_signed(manifest,public_key,openssl,mldsa_public_key=None):
     signature=Path(str(manifest)+'.sig')
     if not manifest.is_file() or not signature.is_file():
         raise ValueError('Both manifest and signature must exist')
-    if manifest.stat().st_size>1024*1024 or signature.stat().st_size>1024:
+    if manifest.stat().st_size>1024*1024 or signature.stat().st_size>4096:
         raise ValueError('Signature/manifest size exceeded')
-    if len(public_blob(openssl,public_key))==0:
+    rsa_size=len(public_blob(openssl,public_key))-27
+    if rsa_size not in (384,512):
         raise ValueError('Invalid publisher key')
-    result=subprocess.run([str(openssl),'dgst','-sha256','-verify',str(public_key),
-         '-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:32',
-         '-signature',str(signature),str(manifest)],capture_output=True)
-    if result.returncode:
-        raise ValueError('Publisher RSA-PSS/SHA-256 signature verification failed')
+    sig=signature.read_bytes()
+    if len(sig)!=rsa_size+(3309 if mldsa_public_key else 0):
+        raise ValueError('Signature length does not match provisioned publisher policy')
+    if mldsa_public_key:
+        mldsa65_public(openssl,mldsa_public_key)
+    with tempfile.TemporaryDirectory(prefix='.turan-verify-') as temp:
+        rsa_sig=Path(temp)/'rsa.sig'
+        rsa_sig.write_bytes(sig[:rsa_size])
+        result=subprocess.run([str(openssl),'dgst','-sha256','-verify',str(public_key),
+             '-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:32',
+             '-signature',str(rsa_sig),str(manifest)],capture_output=True)
+        if result.returncode:
+            raise ValueError('Publisher RSA-PSS/SHA-256 signature verification failed')
+        if mldsa_public_key:
+            pq_sig=Path(temp)/'mldsa.sig'
+            pq_sig.write_bytes(sig[rsa_size:])
+            result=subprocess.run([str(openssl),'pkeyutl','-verify','-rawin','-pubin',
+                '-inkey',str(mldsa_public_key),'-in',str(manifest),'-sigfile',str(pq_sig)],capture_output=True)
+            if result.returncode:
+                raise ValueError('Publisher ML-DSA-65 signature verification failed')
     data=manifest.read_bytes()
     if not data.endswith(b'\n') or b'\r' in data:
         raise ValueError('Manifest must use canonical ASCII/LF')
@@ -94,9 +110,9 @@ def _read_signed(manifest,public_key,openssl):
     return metadata,files
 
 
-def assemble(runtime,manifest,public_key,openssl,destination):
+def assemble(runtime,manifest,public_key,openssl,destination,mldsa_public_key=None):
     root=runtime.resolve(strict=True)
-    metadata,files=_read_signed(manifest,public_key,openssl)
+    metadata,files=_read_signed(manifest,public_key,openssl,mldsa_public_key)
     if destination.exists():
         raise ValueError('Output directory exists; cannot overwrite previous release')
     dest_parent=destination.parent.resolve(strict=True)
@@ -127,7 +143,7 @@ def assemble(runtime,manifest,public_key,openssl,destination):
             'manifestSha256':_digest(staging/'manifest.txt'),
             'fileCount':len(files),
             'totalBytes':sum(size for _,size,_ in files),
-            'mode':'unsigned HTTPS transport; content authenticated by publisher RSA-PSS and SHA256',
+            'mode':'HTTPS transport; content authenticated by publisher RSA-PSS and SHA256'+(' plus ML-DSA-65' if mldsa_public_key else ''),
             'status':'NOT_DEPLOYED',
         }
         (staging/'deployment.json').write_text(json.dumps(output,indent=2)+'\n',encoding='utf-8')
@@ -135,9 +151,9 @@ def assemble(runtime,manifest,public_key,openssl,destination):
     return output
 
 
-def verify(destination,public_key,openssl):
+def verify(destination,public_key,openssl,mldsa_public_key=None):
     base=destination.resolve(strict=True)
-    metadata,files=_read_signed(base/'manifest.txt',public_key,openssl)
+    metadata,files=_read_signed(base/'manifest.txt',public_key,openssl,mldsa_public_key)
     total=0
     for name,size,digest in files:
         path=base/'payload'/name
@@ -168,9 +184,10 @@ def main():
     check.add_argument('--deployment',type=Path,required=True)
     for cmd in (build,check):
         cmd.add_argument('--public-key',type=Path,required=True)
+        cmd.add_argument('--mldsa-public-key',type=Path,help='Required for a hybrid-provisioned channel')
         cmd.add_argument('--openssl',type=Path,required=True)
     args=parser.parse_args()
-    result=assemble(args.runtime,args.manifest,args.public_key,args.openssl,args.destination) if args.cmd=='assemble' else verify(args.deployment,args.public_key,args.openssl)
+    result=assemble(args.runtime,args.manifest,args.public_key,args.openssl,args.destination,args.mldsa_public_key) if args.cmd=='assemble' else verify(args.deployment,args.public_key,args.openssl,args.mldsa_public_key)
     print(json.dumps(result,indent=2))
 
 if __name__=='__main__':main()

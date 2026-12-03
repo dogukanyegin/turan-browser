@@ -40,6 +40,14 @@ Policy PublisherPolicy() {
   if(hex.size()%2||hex.find_first_not_of("0123456789abcdef")!=std::string::npos)return p;
   auto n=[](char c){return c<='9'?c-'0':c-'a'+10;};
   for(size_t i=0;i<hex.size();i+=2)p.rsa_public_blob.push_back(static_cast<unsigned char>(n(hex[i])*16+n(hex[i+1])));
+  #ifdef TURAN_UPDATE_MLDSA65
+  std::string pq=configured::mldsa65_public_key_hex;
+  // A malformed provisioned PQ key must not turn this into an RSA-only channel.
+  p.mldsa65_public_key.assign(1,0);
+  if(pq.size()!=1952*2||pq.find_first_not_of("0123456789abcdef")!=std::string::npos)return p;
+  p.mldsa65_public_key.clear();
+  for(size_t i=0;i<pq.size();i+=2)p.mldsa65_public_key.push_back(static_cast<unsigned char>(n(pq[i])*16+n(pq[i+1])));
+  #endif
   return p;
 }
 }
