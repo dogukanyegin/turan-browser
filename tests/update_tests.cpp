@@ -121,6 +121,9 @@ int wmain(int argc,wchar_t** argv) {
     Need(Sha256("abc")=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","CNG SHA256 known vector");pass("SHA256 known vector");
     Fixture canonical(root/L"canonical");auto offer=canonical.OfferFor(key);
     Need(Authenticate(policy,offer.manifest_bytes,offer.signature,manifest,error),"Real CNG RSA-PSS signed metadata: "+error);pass("real RSA3072 PSS SHA256 verification");
+    auto hybrid_policy=policy;hybrid_policy.mldsa65_public_key.assign(1952,0);
+    Need(!Authenticate(hybrid_policy,offer.manifest_bytes,offer.signature,manifest,error),"Hybrid policy rejects RSA-only downgrade");
+    pass("hybrid policy fails closed without PQ signature");
     auto changed=offer.manifest_bytes;changed[changed.find("0.3.0.0")]='1';
     Need(!Authenticate(policy,changed,offer.signature,manifest,error),"Manifest mutation rejected");
     auto badsig=offer.signature;badsig[0]^=1;Need(!Authenticate(policy,offer.manifest_bytes,badsig,manifest,error),"Signature mutation rejected");
