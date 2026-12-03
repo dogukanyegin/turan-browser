@@ -52,7 +52,7 @@ bool StageIdentity(Transaction& tx,const std::filesystem::path& staging,std::str
   return true;
 }
 bool LoadMetadata(Transaction& tx,const Policy& policy,std::string& error,bool recovery) {
-  if(!Read(tx.stage/L"manifest.txt",1024*1024,tx.metadata)||!Read(tx.stage/L"manifest.sig",1024,tx.signature)||
+  if(!Read(tx.stage/L"manifest.txt",1024*1024,tx.metadata)||!Read(tx.stage/L"manifest.sig",MaxManifestSignatureBytes,tx.signature)||
      !Authenticate(policy,tx.metadata,tx.signature,tx.manifest,error,recovery)||!Kind(tx.root,tx.manifest,error)) {
     if(error.empty())error="The staged update metadata could not be authenticated.";return false;
   }
@@ -242,7 +242,7 @@ bool Check(const std::filesystem::path& app,const Policy& policy,Offer& offer,st
   if(!Missing(root/journal_name)){error="An interrupted update must be recovered first.";return false;}
   Manifest previous;bool present=false;
   if(!Receipt(root,policy,previous,present,error)||!DownloadBytes(policy.manifest_url,1024*1024,offer.manifest_bytes,error,cancelled)||
-     !DownloadBytes(policy.manifest_url+".sig",1024,offer.signature,error,cancelled)||!Authenticate(policy,offer.manifest_bytes,offer.signature,offer.manifest,error)||
+     !DownloadBytes(policy.manifest_url+".sig",MaxManifestSignatureBytes,offer.signature,error,cancelled)||!Authenticate(policy,offer.manifest_bytes,offer.signature,offer.manifest,error)||
      !Kind(root,offer.manifest,error)||!Fresh(policy,offer.manifest,present?previous.sequence:0,error))return false;
   if(present&&!(previous.version<offer.manifest.version)){error="The update is older than the installed signed release.";return false;}return true;
 }
